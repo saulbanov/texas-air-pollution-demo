@@ -67,7 +67,6 @@
     "carries": "ids",
     "how": "Every incident carries RN, incident ID, TCEQ URL, export and master record numbers; each saved contaminant entry carries its source record number. Input hashes identify the exact CSVs and ZIPs."
   },
-  "snapshot": "snapshots/285b7c0667a4957a-e5388290",
   "source_revision": "d7ce9965c7d0a5039b139328898348cc55bd5db9",
   "supplier_manifest_sha256": "73513adce2c3b8a5a73480f7d39fd6a351cba9bb9d3d8616c9c040fed84390a1",
   "template_sha256": "e5388290a9e4730ee0bb6406a70a3c6d84f012882d40b0b2d42005c518bcbf13",
@@ -75,5 +74,7 @@
     "end": "2026-08-31",
     "start": "2023-09-01"
   },
+  "source_build_snapshot": "snapshots/285b7c0667a4957a-e5388290",
+  "data_location": "Embedded application/json script with id=data in index.html",
   "published_page_sha256": "61364b47171c04b7e3e6cd9dc229a284ad31ff8d48a618738642dcfc8ba13235"
 }
