@@ -21,7 +21,7 @@ VERSION = "ab12cd34" + "0" * 56
 V = builder.short_version(VERSION, builder.sha(HERE / "api.php"))  # the page's v: the data version and api.php together
 
 
-def record(n, rn, name, county, iso, eligible, total, benzene=None, **extra):
+def record(n, rn, name, county, iso, total, benzene=None, **extra):
     """benzene: None for no Benzene entries, "review" for a withheld amount, else the pound text."""
     pollutants = {}
     if benzene == "review":
@@ -33,28 +33,28 @@ def record(n, rn, name, county, iso, eligible, total, benzene=None, **extra):
     return {"incident_id": str(n), "iso": iso, "facility_rn": rn, "county": county, "facility_name": name,
             "facility_title": name, "county_title": county.title(), "area_title": "Area " + county[0],
             "location_title": "Somewhere", "regulated_entity_name": name.upper(), "owner_name": "Owner Co",
-            "total_pounds": total, "default_eligible": eligible, "chemicals_detail": "x", "source_entries": [],
+            "total_pounds": total, "chemicals_detail": "x", "source_entries": [],
             "pollutants": pollutants, **extra}
 
 
 ACME, BETA = "RN100000001", "RN200000002"
 INCIDENTS = [
-    record(101, ACME, "Acme Plant", "BEXAR", "2024-01-01T08:00:00", True, "10.5", "2"),
-    record(102, ACME, "Acme Plant", "BEXAR", "2024-01-15T23:59:00", True, "100", "review"),
-    record(103, BETA, "Beta 100% Works_Co", "ZAVALA", "2024-01-10T12:00:00", True, None),
-    record(104, BETA, "Beta 100% Works_Co", "ZAVALA", "2024-01-12T12:00:00", False, "50"),
-    record(105, ACME, "Acme Plant", "BEXAR", "2024-01-20T06:00:00", True, "0.25", "0.5",
+    record(101, ACME, "Acme Plant", "BEXAR", "2024-01-01T08:00:00", "10.5", "2"),
+    record(102, ACME, "Acme Plant", "BEXAR", "2024-01-15T23:59:00", "100", "review"),
+    record(103, BETA, "Beta 100% Works_Co", "ZAVALA", "2024-01-10T12:00:00", None),
+    record(104, BETA, "Beta 100% Works_Co", "ZAVALA", "2024-01-12T12:00:00", None),
+    record(105, ACME, "Acme Plant", "BEXAR", "2024-01-20T06:00:00", "0.25", "0.5",
            cause="An explosion at tank 7 led to a fatality."),
     # Outside the window the other tests use; its text cells begin like spreadsheet formulas.
-    record(106, "RN300000003", "=SUM(A1)", "KARNES", "2023-06-05T10:00:00", True, "1.50", None, owner_name="-cmd",
+    record(106, "RN300000003", "=SUM(A1)", "KARNES", "2023-06-05T10:00:00", "1.50", None, owner_name="-cmd",
            cause="+cause", region="-12", event_type="@x", event_start="\tTab", event_end='say "hi"',
            source_rows={"incidents": 7, "master": [3, 4]}, filing_warnings=["a", "b"]),
     # One facility with a known and an unknown total, in the 2023 window.
-    record(107, "RN400000004", "Mixed Works", "KARNES", "2023-07-01T10:00:00", True, "0.5"),
-    record(108, "RN400000004", "Mixed Works", "KARNES", "2023-07-02T10:00:00", True, None),
+    record(107, "RN400000004", "Mixed Works", "KARNES", "2023-07-01T10:00:00", "0.5"),
+    record(108, "RN400000004", "Mixed Works", "KARNES", "2023-07-02T10:00:00", None),
     # One facility whose only amounts are a total filed above zero that rounds to 0.00 and a total filed as zero.
-    record(109, "RN500000005", "Tiny Works", "KARNES", "2023-08-01T10:00:00", True, "<0.01", total_under_hundredth=True),
-    record(110, "RN500000005", "Tiny Works", "KARNES", "2023-08-02T10:00:00", True, "0.0"),
+    record(109, "RN500000005", "Tiny Works", "KARNES", "2023-08-01T10:00:00", "<0.01", total_under_hundredth=True),
+    record(110, "RN500000005", "Tiny Works", "KARNES", "2023-08-02T10:00:00", "0.0"),
 ]
 
 
@@ -126,20 +126,20 @@ class ListEndpointTests(unittest.TestCase):
 
     def test_default_sort_is_largest_first(self):
         body = self.listing()
-        self.assertEqual(self.ids(body), ["102", "101", "105", "103"])  # unknown total sorts as smallest
-        self.assertEqual([r["weight"] for r in body["incidents"]], ["100", "10.5", "0.25", None])
-        self.assertEqual((body["total"], body["base"], body["held"]), (4, 4, 0))
+        self.assertEqual(self.ids(body), ["102", "101", "105", "104", "103"])  # unknown totals sort as smallest, larger ID first
+        self.assertEqual([r["weight"] for r in body["incidents"]], ["100", "10.5", "0.25", None, None])
+        self.assertEqual((body["total"], body["base"], body["held"]), (5, 5, 0))
         self.assertIsNone(body["facility"])
         self.assertEqual(body["suggestions"], [])
         first = body["incidents"][0]
         self.assertEqual(first["facility_title"], "Acme Plant")
         self.assertIn("source_entries", first)  # the full record
         ascending = self.listing(order="asc")
-        self.assertEqual(self.ids(ascending), ["103", "105", "101", "102"])  # unknown first when ascending
+        self.assertEqual(self.ids(ascending), ["103", "104", "105", "101", "102"])  # unknown first when ascending, smaller ID first
 
     def test_date_range_includes_the_whole_end_day(self):
         body = self.listing(start="2024-01-01", end="2024-01-15", sort="date", order="asc")
-        self.assertEqual(self.ids(body), ["101", "103", "102"])  # 102 starts at 23:59 on the end day
+        self.assertEqual(self.ids(body), ["101", "103", "104", "102"])  # 102 starts at 23:59 on the end day
         self.assertEqual(self.ids(self.listing(start="2024-01-16", end="2024-01-20", sort="date")), ["105"])
 
     def test_search_finds_words_in_the_explanation(self):
@@ -160,31 +160,25 @@ class ListEndpointTests(unittest.TestCase):
     def test_search_matches_percent_and_underscore_literally(self):
         for q in ("0%", "_", "  100% WORKS_CO "):
             body = self.listing(q=q)
-            self.assertEqual(self.ids(body), ["103"], q)  # 104 matches too but is left out
+            self.assertEqual(self.ids(body), ["104", "103"], q)
             self.assertEqual(body["suggestions"], [{"rn": BETA, "name": "Beta 100% Works_Co"}], q)
         both = self.listing(q="co")
         self.assertEqual(both["suggestions"], [{"rn": ACME, "name": "Acme Plant"},
                                                {"rn": BETA, "name": "Beta 100% Works_Co"}])
         self.assertEqual(self.listing(q="co", facility=ACME)["suggestions"], [])
 
-    def test_incident_id_search_finds_left_out_incident_only_by_exact_match(self):
+    def test_incident_id_search_matches_part_of_an_id_too(self):
         self.assertEqual(self.ids(self.listing(q="104")), ["104"])
-        self.assertEqual(self.ids(self.listing(q="10")), ["102", "101", "105", "103"])  # 104 is not an exact match
+        self.assertEqual(self.ids(self.listing(q="10")), ["102", "101", "105", "104", "103"])
         self.assertEqual(self.ids(self.listing(q="0104")), [])
-
-    def test_left_out_shows_only_ineligible(self):
-        body = self.listing(left_out="1")
-        self.assertEqual(self.ids(body), ["104"])
-        self.assertEqual((body["total"], body["base"]), (1, 1))
-        self.assertEqual(self.ids(self.listing(left_out="1", q="103")), [])
 
     def test_pollutant_counts_total_base_and_held(self):
         body = self.listing(pollutant="Benzene")
         self.assertEqual(self.ids(body), ["101", "105"])
         self.assertEqual([r["weight"] for r in body["incidents"]], ["2", "0.5"])
-        self.assertEqual((body["total"], body["base"], body["held"]), (2, 4, 1))
+        self.assertEqual((body["total"], body["base"], body["held"]), (2, 5, 1))
         county = self.listing(pollutant="Benzene", county="Zavala")
-        self.assertEqual((county["total"], county["base"], county["held"]), (0, 1, 0))
+        self.assertEqual((county["total"], county["base"], county["held"]), (0, 2, 0))
         status, _, error = self.request(v=V, pollutant="benzene")
         self.assertEqual(status, 400, error)
 
@@ -197,7 +191,7 @@ class ListEndpointTests(unittest.TestCase):
                                       "reasons": [],
                                       "source_rows": [5, 6]}})
         self.assertEqual(set(body["incidents"][0]["pollutants"]), {"Benzene", "Toluene"})
-        self.assertEqual((body["total"], body["base"], body["held"]), (2, 4, 0))
+        self.assertEqual((body["total"], body["base"], body["held"]), (2, 5, 0))
         status, _, _ = self.request(v=V, pollutant="toluene")  # the key is not a label
         self.assertEqual(status, 400)
 
@@ -211,11 +205,10 @@ class ListEndpointTests(unittest.TestCase):
         self.assertEqual(self.request(v="")[0], 400)
         self.assertEqual(self.request(sort="date")[0], 400)  # a list parameter without v
         for bad in ({"start": "2024-02-30"}, {"start": "2024-03-01", "end": "2024-02-01"}, {"sort": "mass"},
-                    {"order": "up"}, {"limit": "0"}, {"limit": "201"}, {"limit": "x"}, {"offset": "-1"},
-                    {"left_out": "yes"}):
+                    {"order": "up"}, {"limit": "0"}, {"limit": "201"}, {"limit": "x"}, {"offset": "-1"}):
             self.assertEqual(self.request(v=V, **bad)[0], 400, bad)
         # The old endpoints are gone: a request with no recognised parameter, or only a retired one, is a 400 that loads no data.
-        for retired in ({}, {"id": "101"}, {"meta": "1"}, {"pollutants": "1"}, {"junk": "x"}):
+        for retired in ({}, {"id": "101"}, {"meta": "1"}, {"pollutants": "1"}, {"left_out": "1"}, {"junk": "x"}):
             status, headers, body = self.request(**retired)
             self.assertEqual((status, list(body)), (400, ["error"]), retired)
             self.assertEqual(headers["Cache-Control"], "no-store", retired)
@@ -224,14 +217,14 @@ class ListEndpointTests(unittest.TestCase):
         self.assertEqual(self.request(pollutant="toluene")[0], 400)
 
     def test_county_matches_its_title_in_any_letter_case(self):
-        self.assertEqual(self.listing(county="Zavala")["total"], 1)
-        self.assertEqual(self.listing(county="Zavala")["base"], 1)
+        self.assertEqual(self.listing(county="Zavala")["total"], 2)
+        self.assertEqual(self.listing(county="Zavala")["base"], 2)
         same = self.listing(county="Zavala")
         for casing in ("zavala", "zAvAlA", "ZAVALA"):
             self.assertEqual(self.listing(county=casing), same, casing)
             self.assertEqual(self.facilities(county=casing)["total"], 1, casing)
             _, _, _, rows = self.download(county=casing)
-            self.assertEqual([r[6] for r in rows[1:]], ["103"], casing)
+            self.assertEqual([r[6] for r in rows[1:]], ["104", "103"], casing)
             self.assertIn('"county":"Zavala"', rows[1][18], casing)  # the canonical title, whatever was sent
         for refused in ("Záv", "Zavala1", "Zav ala", "Nowhere"):
             self.assertEqual(self.request(v=V, county=refused)[0], 400, refused)
@@ -251,16 +244,16 @@ class ListEndpointTests(unittest.TestCase):
 
     def test_paging_offset_and_limit(self):
         body = self.listing(sort="date", order="asc", offset="1", limit="2")
-        self.assertEqual(self.ids(body), ["103", "102"])
-        self.assertEqual(body["total"], 4)
-        self.assertEqual(self.ids(self.listing(sort="date", offset="4")), [])
-        self.assertEqual(len(self.listing(limit="200")["incidents"]), 4)
+        self.assertEqual(self.ids(body), ["103", "104"])
+        self.assertEqual(body["total"], 5)
+        self.assertEqual(self.ids(self.listing(sort="date", offset="5")), [])
+        self.assertEqual(len(self.listing(limit="200")["incidents"]), 5)
 
     def test_facility_holds_its_titles(self):
-        body = self.listing(facility=BETA, left_out="1")
+        body = self.listing(facility=BETA)
         self.assertEqual(body["facility"], {"rn": BETA, "facility_title": "Beta 100% Works_Co",
                                             "county_title": "Zavala", "area_title": "Area Z"})
-        self.assertEqual(self.ids(body), ["104"])
+        self.assertEqual(self.ids(body), ["104", "103"])
         self.assertIsNone(self.listing(facility="RN999999999")["facility"])
 
     def facilities(self, **params):
@@ -276,15 +269,14 @@ class ListEndpointTests(unittest.TestCase):
         body = self.facilities()
         self.assertEqual(body, {"facilities": [
             {"rn": ACME, "name": "Acme Plant", "counties": ["Bexar"], "incidents": 3, "pounds": "110.75", "unknown": 0},
-            {"rn": BETA, "name": "Beta 100% Works_Co", "counties": ["Zavala"], "incidents": 1, "pounds": None,
-             "unknown": 1}], "total": 2, "held": 0})  # 104 is left out; 103's unknown amount is not summed
+            {"rn": BETA, "name": "Beta 100% Works_Co", "counties": ["Zavala"], "incidents": 2, "pounds": None,
+             "unknown": 2}], "total": 2, "held": 0})  # 103 and 104 have unknown amounts, which are not summed
         body = self.facilities(pollutant="Benzene")
         self.assertEqual(body["facilities"], [{"rn": ACME, "name": "Acme Plant", "counties": ["Bexar"], "incidents": 2,
                                                "pounds": "2.5", "unknown": 0}])  # "2" + "0.5"; 102 is withheld
         self.assertEqual((body["total"], body["held"]), (1, 1))
         body = self.facilities(pollutant="Toluene", q="works")
         self.assertEqual([(f["name"], f["pounds"]) for f in body["facilities"]], [("Beta 100% Works_Co", "1.25")])
-        self.assertEqual(self.facilities(left_out="1")["facilities"][0]["incidents"], 1)
         self.assertEqual(self.facilities(county="Zavala", pollutant="Benzene"),
                          {"facilities": [], "total": 0, "held": 0})
         window = self.facilities(start="2023-01-01", end="2023-12-31")
@@ -335,17 +327,17 @@ class ListEndpointTests(unittest.TestCase):
                                    "window_end", "active_filters", "source_revision", "data_version",
                                    "incident_file_source_record", "master_source_records", "pollutant_source_records",
                                    "filing_warnings"])
-        self.assertEqual([r[6] for r in rows[1:]], ["102", "101", "105", "103"])  # the list's order, nothing paged away
-        self.assertEqual([r[0] for r in rows[1:]], ["100", "10.5", "0.25", ""])
+        self.assertEqual([r[6] for r in rows[1:]], ["102", "101", "105", "104", "103"])  # the list's order, nothing paged away
+        self.assertEqual([r[0] for r in rows[1:]], ["100", "10.5", "0.25", "", ""])
         self.assertEqual(rows[1][15:21], ["All pollutants", "2024-01-01", "2024-12-31",
-                                          '{"county":"","facility_rn":"","left_out":false,"pollutant":"","order":"mass",'
+                                          '{"county":"","facility_rn":"","pollutant":"","order":"mass",'
                                           '"search":"","view":"incidents"}', "r", VERSION])
         self.assertTrue(all(len(r) == len(rows[0]) for r in rows))
         _, _, _, small = self.download(limit="1", offset="2", sort="date", order="asc", pollutant="Benzene", county="Bexar",
                                        start="2024-01-01", end="2024-01-31", q=" Acme ")
         self.assertEqual([r[6] for r in small[1:]], ["101", "105"])  # paging parameters are ignored; amounts only
         self.assertEqual(small[1][15:19], ["Benzene", "2024-01-01", "2024-01-31",
-                                           '{"county":"Bexar","facility_rn":"","left_out":false,"pollutant":"Benzene",'
+                                           '{"county":"Bexar","facility_rn":"","pollutant":"Benzene",'
                                            '"order":"date_asc","search":" Acme ","view":"incidents"}'])
         self.assertEqual([r[0] for r in small[1:]], ["2", "0.5"])
         self.assertEqual(small[1][23], "8")  # the pollutant's source row
@@ -354,7 +346,7 @@ class ListEndpointTests(unittest.TestCase):
             ["facility_rn", "facility_name", "counties", "distinct_incident_count", "selected_estimated_lb",
              "all_pollutant_pounds", "contributing_incident_ids", "unknown_amounts_omitted", "review_amounts_omitted"],
             [ACME, "Acme Plant", "BEXAR", "3", "110.75", "110.75", "101;102;105", "0", "0"],
-            [BETA, "Beta 100% Works_Co", "ZAVALA", "1", "", "", "103", "1", "0"]])
+            [BETA, "Beta 100% Works_Co", "ZAVALA", "2", "", "", "103;104", "2", "0"]])
         self.assertIn('"order":"count"', rows[1][12])
         _, _, _, held = self.download(view="facilities", pollutant="Benzene")
         self.assertEqual(held[1][:9], [ACME, "Acme Plant", "BEXAR", "2", "2.5", "10.75", "101;105", "0", "1"])
@@ -429,7 +421,7 @@ class ListEndpointTests(unittest.TestCase):
             first = builder.first_page(payload(), window)
             api = self.listing(start=start, end=window["end"], sort="pounds", order="desc", limit="30")
             self.assertEqual(first, api, window)
-        self.assertEqual(self.ids(first), ["102", "101", "105", "103"])
+        self.assertEqual(self.ids(first), ["102", "101", "105", "104", "103"])
 
     def test_v_changes_when_api_php_changes(self):
         self.assertEqual(self.request(v=V)[0], 200)
@@ -458,7 +450,7 @@ class ListEndpointTests(unittest.TestCase):
         for extra in ({}, {"view": "facilities"}, {"format": "csv"}):
             for bad in ({"end": "9999-12-31"}, {"end": "3000-01-01"}, {"start": "1899-12-31"}, {"start": "0001-01-01"}):
                 self.assertEqual(self.request(v=V, **extra, **bad)[0], 400, (extra, bad))
-        self.assertEqual(self.listing(start="1900-01-01", end="2999-12-31")["total"], 9)
+        self.assertEqual(self.listing(start="1900-01-01", end="2999-12-31")["total"], 10)
 
     def test_unreadable_database_is_503_without_details(self):
         db = Path(self.temp.name) / "incidents.db"

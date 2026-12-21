@@ -1,6 +1,6 @@
 <?php
 // Read-only JSON API over incidents.db, which build_dashboard.py writes next to this file.
-//   api.php?v=V&start=&end=&county=&facility=&q=&pollutant=&left_out=&sort=&order=&offset=&limit=
+//   api.php?v=V&start=&end=&county=&facility=&q=&pollutant=&sort=&order=&offset=&limit=
 //                                           one page of filtered, sorted incidents with counts (see list_response)
 //   api.php?v=V&view=facilities&...&sort=count|pounds&order=&offset=&limit=
 //                                           the same selection grouped by facility (see facilities_response)
@@ -39,8 +39,8 @@ function validDay(string $value): bool
 /**
  * The incidents a request selects, as SQL: the same rules as the old page's geography() and selection().
  * Returns 'from' (incidents i, with measures m joined when a pollutant is chosen), 'geo' (date, facility, county and
- * search conditions), 'where' (geo plus the left-out rule: the base set), 'rows' (base incidents that have an amount
- * for the chosen pollutant), 'rule' and 'has_amount' (the left-out rule and the amount test on their own), 'join' (the
+ * search conditions), 'where' (the same: the base set), 'rows' (base incidents that have an amount
+ * for the chosen pollutant), 'has_amount' (the amount test on its own), 'join' (the
  * measures join, or ''), 'weight' and 'micro' (the amount as text and as micro-pounds), 'under' (1 when the amount
  * is "<0.01": filed above zero, rounded to 0.00 and stored as 0), 'record' (the row JSON, with
  * an unlisted pollutant's measure added) and 'params' (named values for all of them). Fails with 400 on bad input.
@@ -101,23 +101,9 @@ function selection_sql(array $get): array
         }
         $geo[] = 'i.search_text IS NOT NULL AND ' . $match;
     }
-    $leftOut = param($get, 'left_out');
-    if (!in_array($leftOut, ['', '0', '1'], true)) {
-        fail(400, 'left_out must be 1 or 0');
-    }
-    if ($leftOut === '1') {
-        $rule = 'i.eligible = 0';
-    } elseif (preg_match('/^[1-9][0-9]{0,17}$/D', $q)) {
-        // A search that is exactly an incident ID also shows that incident when it is left out.
-        // Written so the index on (eligible, iso, ...) still serves it: "+" keeps SQLite from splitting the OR.
-        $rule = 'i.eligible IN (0, 1) AND (+i.eligible = 1 OR i.incident_id = :qid)';
-        $params[':qid'] = (int)$q;
-    } else {
-        $rule = 'i.eligible = 1';
-    }
-    $where = implode(' AND ', $geo) . ' AND ' . $rule;
-    $selection = ['from' => 'incidents i', 'geo' => implode(' AND ', $geo), 'where' => $where, 'rows' => $where,
-                  'rule' => $rule, 'has_amount' => '1', 'join' => '', 'weight' => "json_extract(i.record, '$.total_pounds')", 'micro' => 'i.total_micro',
+    $where = implode(' AND ', $geo);
+    $selection = ['from' => 'incidents i', 'geo' => $where, 'where' => $where, 'rows' => $where,
+                  'has_amount' => '1', 'join' => '', 'weight' => "json_extract(i.record, '$.total_pounds')", 'micro' => 'i.total_micro',
                   'under' => 'i.total_under_hundredth',
                   'record' => 'i.record', 'county_title' => $countyTitle, 'pollutant' => null, 'params' => $params];
     $label = param($get, 'pollutant');
@@ -216,11 +202,11 @@ function facility_groups(array $get, array $s, string $sort, string $order, int 
     $params = $s['params'];
     if (isset($params[':q'])) {
         $GLOBALS['db']->exec('PRAGMA temp_store = MEMORY');
-        run('CREATE TEMP TABLE hits AS SELECT i.incident_id, i.eligible, i.iso, i.total_micro, i.total_under_hundredth,'
-            . " i.facility_rn, i.facility_name, i.county FROM incidents i WHERE i.eligible IN (0, 1) AND {$s['geo']}", $params);
+        run('CREATE TEMP TABLE hits AS SELECT i.incident_id, i.iso, i.total_micro, i.total_under_hundredth,'
+            . " i.facility_rn, i.facility_name, i.county FROM incidents i WHERE {$s['geo']}", $params);
         $from = "temp.hits i {$s['join']}";
-        $rows = "{$s['rule']} AND {$s['has_amount']}";
-        $base = $s['rule'];
+        $rows = $s['has_amount'];
+        $base = '1';  // every row of the temporary table is already in the selection
     } else {
         $from = $s['from'];
         $rows = $s['rows'];
@@ -380,7 +366,7 @@ function csv_response(array $get): never
         $meta[2] = param($get, 'end');
     }
     $meta[] = json_encode(['county' => $s['county_title'], 'facility_rn' => param($get, 'facility'),
-        'left_out' => param($get, 'left_out') === '1', 'pollutant' => $label, 'order' => old_order($view, $sort, $order),
+        'pollutant' => $label, 'order' => old_order($view, $sort, $order),
         'search' => param($get, 'q'), 'view' => $view], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_THROW_ON_ERROR);
     $meta[] = json_decode($GLOBALS['meta']['source_revision'], true);
     $meta[] = $GLOBALS['version'];
@@ -486,16 +472,15 @@ function list_response(array $get): never
     if (isset($params[':q'])) {
         // A search tests search_text on every incident in the range, so it is done once: the matching rows go into a
         // temporary table in memory (the database file stays read-only), and the counts, the page's IDs and the
-        // suggestions all come from it. It is aliased i, so the rules read the same. A MATERIALIZED CTE would say
-        // this in one statement, but SQLite 3.37 still ran it once per subquery. "eligible IN (0, 1)" matches every
-        // row and lets the search index seek the date range.
+        // suggestions all come from it. It is aliased i, so the conditions read the same. A MATERIALIZED CTE would
+        // say this in one statement, but SQLite 3.37 still ran it once per subquery.
         $GLOBALS['db']->exec('PRAGMA temp_store = MEMORY');
-        run('CREATE TEMP TABLE hits AS SELECT i.incident_id, i.eligible, i.iso, i.total_micro, i.facility_rn,'
+        run('CREATE TEMP TABLE hits AS SELECT i.incident_id, i.iso, i.total_micro, i.facility_rn,'
             . " i.facility_name, instr(i.search_text, :q) > 0 AS named"
-            . " FROM incidents i WHERE i.eligible IN (0, 1) AND {$s['geo']}", $params);
-        $one = run("SELECT (SELECT json_array($counts) FROM temp.hits i {$s['join']} WHERE {$s['rule']}),"
+            . " FROM incidents i WHERE {$s['geo']}", $params);
+        $one = run("SELECT (SELECT json_array($counts) FROM temp.hits i {$s['join']}),"
                    . " (SELECT json_group_array(id) FROM (SELECT i.incident_id AS id FROM temp.hits i {$s['join']}"
-                   . " WHERE {$s['rule']} AND {$s['has_amount']} ORDER BY $orderBy LIMIT :limit OFFSET :offset)),"
+                   . " WHERE {$s['has_amount']} ORDER BY $orderBy LIMIT :limit OFFSET :offset)),"
                    // Each facility's name from its first incident in the range, like the page's facility list.
                    . ($suggest ? " (SELECT json_group_array(json_array(rn, name)) FROM (SELECT rn, name FROM ("
                        . 'SELECT i.facility_rn AS rn, i.facility_name AS name,'
@@ -555,7 +540,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET' && $_SERVER['REQUEST_METHOD'] !== 'HEAD
 }
 // Every request is a list, facilities or CSV request, chosen by its parameters. A parameter outside this list (including
 // the retired ?id=, ?meta=1 and ?pollutants=1) or a missing v is a 400, answered before the database is opened.
-const PARAMS = ['v', 'start', 'end', 'county', 'facility', 'q', 'pollutant', 'left_out', 'sort', 'order', 'offset', 'limit',
+const PARAMS = ['v', 'start', 'end', 'county', 'facility', 'q', 'pollutant', 'sort', 'order', 'offset', 'limit',
                 'view', 'format'];
 if (array_diff(array_map('strval', array_keys($_GET)), PARAMS)) {
     fail(400, 'unknown parameter; the parameters are ' . implode(', ', PARAMS));

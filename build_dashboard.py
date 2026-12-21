@@ -488,14 +488,14 @@ def prepare(root, window=None):
             for entry in listed_entries:
                 entry["quantity"] = filed_pounds(entry["quantity"])
         end = date(raw["event_end"])
-        exclusions = []
+        warnings = []  # shown with the incident; none of them keeps it out of the list
         initial_stands = (raw["report_type"] == "INITIAL" and bool(end) and end[:10] <= window["end"]
                           and (datetime.strptime(end[:10], "%Y-%m-%d") + timedelta(days=FINAL_REPORT_DAYS)).strftime("%Y-%m-%d")
                           <= window["end"])
         if raw["report_type"] != "FINAL" and not initial_stands:
-            exclusions.append("Initial estimate" if raw["report_type"] == "INITIAL" else "Not a final filing")
-        if not end: exclusions.append("Unknown event end")
-        elif end[:10] > window["end"]: exclusions.append(f"Projected end after {long_date(window['end'])}")
+            warnings.append("Initial estimate" if raw["report_type"] == "INITIAL" else "Not a final filing")
+        if not end: warnings.append("Unknown event end")
+        elif end[:10] > window["end"]: warnings.append(f"Projected end after {long_date(window['end'])}")
         incidents.append({**raw, "iso": iso, "end_iso": end, "facility_rn": rn, "region": region,
                           "facility_name": DISPLAY.get(rn, raw["regulated_entity_name"]),
                           "facility_title": proper_case(DISPLAY.get(rn, raw["regulated_entity_name"])),
@@ -503,7 +503,7 @@ def prepare(root, window=None):
                           "county_title": county_name(raw["county"]), "area_title": area_name(region),
                           "total_pounds": raw["total_pounds"], "chemicals_detail": round_detail(raw["chemicals_detail"]),
                           "total_under_hundredth": raw["total_pounds"] == BELOW_HUNDREDTH, "pollutants": pollutants,
-                          "default_eligible": not exclusions, "filing_warnings": exclusions, "initial_stands_as_final": initial_stands,
+                          "filing_warnings": warnings, "initial_stands_as_final": initial_stands,
                           "source_rows": {"incidents": line, "master": [n for n, _ in master[incident_id]]},
                           "source_entries": all_entries})
     spellings = defaultdict(Counter)
@@ -560,7 +560,7 @@ def validate(payload):
     regions = Counter(r["region"] for r in rows)
     return {"result": "passed", "incidents": len(rows), "facilities": len({r["facility_rn"] for r in rows}),
             "regions": dict(sorted(regions.items())), "counties": len({r["county"] for r in rows}),
-            "default_incidents": sum(r["default_eligible"] for r in rows), "pollutant_amounts_held": held}
+            "pollutant_amounts_held": held}
 
 
 def atomic_write(path, content):
@@ -576,21 +576,20 @@ CREATE TABLE incidents (
     facility_rn TEXT NOT NULL,
     county TEXT NOT NULL,
     facility_name TEXT NOT NULL,  -- as the record's facility_name, for suggestions sorted by name
-    eligible INTEGER NOT NULL,  -- 1 when the record is in the default view
     total_micro INTEGER,        -- all-pollutant pounds x 10^6 (whole hundredths, so a multiple of 10^4); NULL when unknown
     total_under_hundredth INTEGER NOT NULL DEFAULT 0,  -- 1 when the total is "<0.01": filed above zero, 0 here
     search_text TEXT NOT NULL,  -- lowercase names, RN and ID joined with newlines
     record TEXT NOT NULL        -- JSON record with detail, as the list endpoint sends it
 );
 -- api.php lists, counts and sorts from these covering indexes and reads the record only for the rows on the page:
--- reading table rows to test iso or eligible was 30 s for one month on the local drive (see the Task 4 commit).
+-- reading table rows to test iso was 30 s for one month on the local drive (see the Task 4 commit).
 -- incidents_search is partial so that only queries that say "search_text IS NOT NULL" (every search) can use it;
 -- the others keep to the narrower incidents_list, which is about a third of the size to scan.
-CREATE INDEX incidents_list ON incidents (eligible, iso, total_micro, county, facility_rn, total_under_hundredth);
-CREATE INDEX incidents_search ON incidents (eligible, iso, total_micro, county, facility_rn, search_text, facility_name,
+CREATE INDEX incidents_list ON incidents (iso, total_micro, county, facility_rn, total_under_hundredth);
+CREATE INDEX incidents_search ON incidents (iso, total_micro, county, facility_rn, search_text, facility_name,
     total_under_hundredth) WHERE search_text IS NOT NULL;
-CREATE INDEX incidents_rn ON incidents (facility_rn, eligible, iso, total_micro, total_under_hundredth);
-CREATE INDEX incidents_county ON incidents (county, eligible, iso, total_micro, total_under_hundredth);
+CREATE INDEX incidents_rn ON incidents (facility_rn, iso, total_micro, total_under_hundredth);
+CREATE INDEX incidents_county ON incidents (county, iso, total_micro, total_under_hundredth);
 CREATE VIRTUAL TABLE cause_words USING fts5(cause, content='');  -- words of the explanation; rowid = incident_id
 CREATE TABLE counties (county TEXT PRIMARY KEY, title TEXT NOT NULL);  -- as filed, and the title the page shows and sends
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);  -- JSON values
@@ -649,9 +648,9 @@ def _write_db(temp, payload, version, checks):
     db = sqlite3.connect(temp)
     try:
         db.executescript(SCHEMA)
-        db.executemany("INSERT INTO incidents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        db.executemany("INSERT INTO incidents VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        ((int(r["incident_id"]), r["iso"], r["facility_rn"], r["county"], r["facility_name"],
-                         int(bool(r["default_eligible"])), to_micro(r["total_pounds"]),
+                         to_micro(r["total_pounds"]),
                          int(r["total_pounds"] == BELOW_HUNDREDTH), search_text(r), text(r))
                         for r in payload["incidents"]))
         db.executemany("INSERT INTO counties VALUES (?, ?)", county_titles(r["county"] for r in payload["incidents"]))
@@ -705,7 +704,7 @@ def first_page(payload, window):
     incidents, largest total first (unknown totals last, then the larger incident ID), each with its total as "weight"."""
     opening = opening_window(window)
     before = (datetime.strptime(opening["end"], "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
-    rows = [r for r in payload["incidents"] if r["default_eligible"] and opening["start"] <= r["iso"] < before]
+    rows = [r for r in payload["incidents"] if opening["start"] <= r["iso"] < before]
     rows.sort(key=lambda r: (r["total_pounds"] is not None, to_micro(r["total_pounds"]) or 0, int(r["incident_id"])),
               reverse=True)
     return {"incidents": [{**r, "weight": r["total_pounds"]} for r in rows[:FIRST_PAGE_ROWS]], "total": len(rows),
@@ -719,17 +718,17 @@ def boot_block(db_path, version, v):
         meta = {k: json.loads(v) for k, v in db.execute("SELECT key, value FROM meta")}
         counties = [title for (title,) in db.execute("SELECT title FROM counties ORDER BY title")]
         listed_counts = dict(db.execute("SELECT label, incidents FROM pollutant_index WHERE listed = 1"))
-        # The opening view's candidates, listed incidents from its first day on (incidents_list serves this); first_page
-        # applies the whole rule itself.
+        # The opening view's candidates, incidents from its first day on (incidents_list serves this); first_page
+        # applies the rest itself.
         recent = [json.loads(record) for (record,) in db.execute(
-            "SELECT record FROM incidents WHERE eligible = 1 AND iso >= ?", (opening_window(meta["window"])["start"],))]
+            "SELECT record FROM incidents WHERE iso >= ?", (opening_window(meta["window"])["start"],))]
     finally:
         db.close()
     require(meta["data_version"] == version, "The database was built for a different data version")
     coverage = meta["inputs"]["incidents"]["source_coverage"]
     return {"v": v,
             "meta": {"window": meta["window"],
-                     "checks": {k: meta["checks"][k] for k in ("incidents", "default_incidents")},
+                     "checks": {k: meta["checks"][k] for k in ("incidents",)},
                      "pollutants": meta["pollutants"], "source_revision": meta["source_revision"],
                      "inputs": {"incidents": {"source_coverage": {k: coverage[k]
                                                                   for k in ("incidents_in_file", "included_in_build")}}}},

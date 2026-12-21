@@ -41,16 +41,15 @@ class BootTests(unittest.TestCase):
         db = sqlite3.connect(path)
         db.executescript(builder.SCHEMA)
         for i, (county, title) in enumerate([("ZAVALA", "Zavala"), ("BEXAR", "Bexar"), ("BEXAR", "Bexar")]):
-            record = {"county_title": title, "incident_id": str(i), "iso": "2024-01-01", "total_pounds": str(i),
-                      "default_eligible": True}
-            db.execute("INSERT INTO incidents (incident_id, iso, facility_rn, county, facility_name, eligible, search_text,"
-                       " record) VALUES (?, ?, ?, ?, 'A', 1, '', ?)",
+            record = {"county_title": title, "incident_id": str(i), "iso": "2024-01-01", "total_pounds": str(i)}
+            db.execute("INSERT INTO incidents (incident_id, iso, facility_rn, county, facility_name, search_text,"
+                       " record) VALUES (?, ?, ?, ?, 'A', '', ?)",
                        (i, "2024-01-01", "RN1", county, json.dumps(record)))
         db.executemany("INSERT INTO counties VALUES (?, ?)", [("ZAVALA", "Zavala"), ("BEXAR", "Bexar")])
         db.executemany("INSERT INTO pollutant_index VALUES (?, ?, ?, ?)",
                        [("Benzene", "Benzene", 7, 1), ("toluene", "Toluene", 9, 0), ("xylene", "Xylene", 9, 0)])
         coverage = {"included_in_build": 3, "incidents_in_file": 4, "earliest_start": "2003-02-01", "latest_start": "2026-08-31"}
-        meta = {"window": {"start": "2003-02-01", "end": "2026-08-31"}, "checks": {"incidents": 3, "default_incidents": 2, "x": 1},
+        meta = {"window": {"start": "2003-02-01", "end": "2026-08-31"}, "checks": {"incidents": 3, "x": 1},
                 "pollutants": ["Benzene"], "source_revision": "rev", "data_version": self.VERSION,
                 "inputs": {"incidents": {"source_coverage": coverage, "other": 1}}, "reviews": []}
         db.executemany("INSERT INTO meta VALUES (?, ?)", [(k, json.dumps(v)) for k, v in meta.items()])
@@ -75,7 +74,7 @@ class BootTests(unittest.TestCase):
         self.assertEqual(boot["v"], "1234abcd")
         self.assertEqual(boot["counties"], ["Bexar", "Zavala"])
         self.assertEqual(boot["listed_counts"], {"Benzene": 7})
-        self.assertEqual(boot["meta"]["checks"], {"incidents": 3, "default_incidents": 2})
+        self.assertEqual(boot["meta"]["checks"], {"incidents": 3})
         coverage = {"incidents_in_file": 4, "included_in_build": 3}
         self.assertEqual(boot["meta"]["inputs"], {"incidents": {"source_coverage": coverage}})
         self.assertEqual(set(boot["meta"]), {"window", "checks", "pollutants", "source_revision", "inputs"})
@@ -84,8 +83,8 @@ class BootTests(unittest.TestCase):
         self.assertEqual(boot["first"]["total"], 3)
 
     def test_first_page_is_the_opening_view(self):
-        def record(n, iso, total, eligible=True):
-            return {"incident_id": str(n), "iso": iso, "total_pounds": total, "default_eligible": eligible}
+        def record(n, iso, total):
+            return {"incident_id": str(n), "iso": iso, "total_pounds": total}
         window = {"start": "2003-02-01", "end": "2026-08-31"}
         self.assertEqual(builder.opening_window(window), {"start": "2023-09-01", "end": "2026-08-31"})
         # Three years back from a leap day rolls over the way the page's Date.UTC does: 2021-02-29 is March 1, plus one.
@@ -96,18 +95,17 @@ class BootTests(unittest.TestCase):
         rows += [record(1, "2023-08-31T23:59:00", "99999"),       # the day before the opening view
                  record(2, "2023-09-01T00:00:00", "5000.25"),     # its first minute
                  record(3, "2026-08-31T23:59:00", "6000"),        # the last minute of its last day
-                 record(4, "2025-05-05T05:00:00", "77777", False),  # left out
+                 record(4, "2025-05-05T05:00:00", "77777"),        # an initial estimate or an unknown end is listed too
                  record(5, "2025-05-06T05:00:00", None)]           # unknown total: counted, sorted last
         first = builder.first_page({"incidents": rows}, window)
         self.assertEqual(set(first), {"incidents", "total", "base", "held", "facility", "suggestions"})
         self.assertEqual((first["total"], first["base"], first["held"], first["facility"], first["suggestions"]),
-                         (38, 38, 0, None, []))
+                         (39, 39, 0, None, []))
         ids = [r["incident_id"] for r in first["incidents"]]
         self.assertEqual(len(ids), 30)
-        self.assertEqual(ids[:4], ["3", "2", "1034", "1033"])  # largest first; 1 and 4 are not in it
+        self.assertEqual(ids[:4], ["4", "3", "2", "1034"])  # largest first; 1 is before the opening view
         self.assertNotIn("5", ids)
-        self.assertTrue(all(r["default_eligible"] for r in first["incidents"]))
-        self.assertEqual([r["weight"] for r in first["incidents"][:3]], ["6000", "5000.25", "34.5"])
+        self.assertEqual([r["weight"] for r in first["incidents"][:3]], ["77777", "6000", "5000.25"])
         # Equal amounts: the larger incident ID first, as the API orders them.
         tie = builder.first_page({"incidents": [record(7, "2025-01-01T00:00:00", "1.0"), record(8, "2025-01-01T00:00:00", "1")]},
                                  window)
@@ -141,7 +139,7 @@ class BootTests(unittest.TestCase):
     def test_a_facility_rn_that_is_not_rn_and_nine_digits_fails_the_build(self):
         def payload(rn):
             return {"reviews": [], "incidents": [{"incident_id": "1", "facility_rn": rn, "region": "R", "county": "BEXAR",
-                                                  "total_pounds": "1", "pollutants": {}, "default_eligible": True}]}
+                                                  "total_pounds": "1", "pollutants": {}}]}
         self.assertEqual(builder.validate(payload("RN100000001"))["facilities"], 1)
         for bad in ("RN1", "RN1000000010", "rn100000001", "RN10000000A", "RN100000001\n", " RN100000001"):
             with self.assertRaisesRegex(ValueError, "not an RN", msg=bad):
@@ -232,7 +230,7 @@ class RoundingTests(unittest.TestCase):
 
     def test_flagged_total_sorts_as_zero_on_the_first_page(self):
         def record(n, total):
-            return {"incident_id": str(n), "iso": "2025-01-01T00:00:00", "total_pounds": total, "default_eligible": True}
+            return {"incident_id": str(n), "iso": "2025-01-01T00:00:00", "total_pounds": total}
         first = builder.first_page({"incidents": [record(1, "<0.01"), record(2, "0.0"), record(3, "0.01")]},
                                    builder.DEFAULT_WINDOW)
         # Ties with the exact zero, so the larger incident ID comes first.
@@ -418,27 +416,27 @@ class DatabaseTests(unittest.TestCase):
                 builder.to_micro(bad)
 
     def test_columns_and_one_measures_table_hold_exact_integers(self):
-        def record(n, rn, total, eligible, benzene):
+        def record(n, rn, total, benzene):
             return {"incident_id": str(n), "iso": f"2024-01-0{n}T03:04:00", "facility_rn": rn, "county": "BEXAR",
                     "facility_name": "Acme Plant", "regulated_entity_name": "ACME", "owner_name": "Owner CO",
-                    "total_pounds": total, "default_eligible": eligible, "chemicals_detail": "x", "source_entries": [],
+                    "total_pounds": total, "chemicals_detail": "x", "source_entries": [],
                     "pollutants": {"Benzene": {"pounds": benzene, "status": "reviewed" if benzene else "review",
                                                "entry_count": 2, "reasons": [] if benzene else ["why"],
                                                "source_rows": [3, 4], "delivered_entries": [], "repeated_points": []}}}
         payload = {"window": builder.DEFAULT_WINDOW, "source_revision": "r",
                    "inputs": {}, "reviews": [], "row_reference": "x", "pollutants": ["Benzene"],
-                   "incidents": [record(1, "RN1", "10.25", True, "0.1"), record(2, "RN2", None, False, None)],
+                   "incidents": [record(1, "RN1", "10.25", "0.1"), record(2, "RN2", None, None)],
                    "measures": [("toluene", 1, "2.5", "reviewed", 1, "[]", "[4]"),
                                 ("toluene", 2, None, "review", 0, '["x"]', "[]"),
                                 ("xylene", 1, "<0.01", "reviewed", 1, "[]", "[5]"),
                                 ("xylene", 2, "0", "reviewed", 1, "[]", "[6]")],
                    "pollutant_index": []}
-        payload["incidents"].append(record(3, "RN3", "<0.01", True, "<0.01"))
+        payload["incidents"].append(record(3, "RN3", "<0.01", "<0.01"))
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "incidents.db"
             builder.write_db(path, payload, "v1", {"result": "passed"})
             db = sqlite3.connect(path)
-            rows = db.execute("SELECT incident_id, county, eligible, total_micro, search_text, record"
+            rows = db.execute("SELECT incident_id, county, total_micro, search_text, record"
                               " FROM incidents ORDER BY 1").fetchall()
             benzene = db.execute("SELECT incident_id, pounds, micro, status, entry_count, reasons, source_rows FROM measures"
                                  " WHERE pollutant = 'Benzene' ORDER BY 1").fetchall()
@@ -449,9 +447,9 @@ class DatabaseTests(unittest.TestCase):
             benzene_tiny = db.execute("SELECT micro, under_hundredth FROM measures WHERE pollutant = 'Benzene'"
                                       " AND incident_id = 3").fetchone()
             indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
-        self.assertEqual(rows[0][1:5], ("BEXAR", 1, 10250000, "acme plant\nacme\nowner co\nrn1\n1"))
-        self.assertEqual(rows[1][1:4], ("BEXAR", 0, None))
-        self.assertIn("source_entries", json.loads(rows[0][5]))
+        self.assertEqual(rows[0][1:4], ("BEXAR", 10250000, "acme plant\nacme\nowner co\nrn1\n1"))
+        self.assertEqual(rows[1][1:3], ("BEXAR", None))
+        self.assertIn("source_entries", json.loads(rows[0][4]))
         self.assertEqual(benzene, [(1, "0.1", 100000, "reviewed", 2, "[]", "[3,4]"),
                                    (2, None, None, "review", 2, '["why"]', "[3,4]"),
                                    (3, "<0.01", 0, "reviewed", 2, "[]", "[3,4]")])
@@ -465,7 +463,7 @@ class DatabaseTests(unittest.TestCase):
     def test_a_failed_database_write_leaves_no_pending_file(self):
         record = {"incident_id": "7", "iso": "2024-01-02T03:04:00", "facility_rn": "RN100000001", "county": "BEXAR",
                   "facility_name": "A", "regulated_entity_name": "A", "owner_name": "A", "total_pounds": "1.234",
-                  "default_eligible": True, "pollutants": {}}
+                  "pollutants": {}}
         payload = {"window": builder.DEFAULT_WINDOW, "source_revision": "r", "inputs": {}, "incidents": [record],
                    "reviews": [], "row_reference": "x", "pollutants": [], "measures": [], "pollutant_index": []}
         with tempfile.TemporaryDirectory() as temp:
@@ -476,7 +474,7 @@ class DatabaseTests(unittest.TestCase):
 
     def test_retired_columns_indexes_and_meta_keys_are_gone(self):
         record = {"incident_id": "7", "iso": "2024-01-02T03:04:00", "facility_rn": "RN1", "chemicals_detail": "x", "county": "DEWITT",
-                  "facility_name": "A", "regulated_entity_name": "A", "owner_name": "A", "total_pounds": None, "default_eligible": True,
+                  "facility_name": "A", "regulated_entity_name": "A", "owner_name": "A", "total_pounds": None,
                   "source_entries": [{"contaminant": "Benzene"}],
                   "pollutants": {"Benzene": {"pounds": "1", "delivered_entries": [1], "repeated_points": [],
                                              "source_rows": [3], "status": "reviewed", "entry_count": 1, "reasons": []}}}
@@ -529,9 +527,9 @@ def known_snapshot_checks(payload):
     require(len({r["county"] for r in rows}) == 145, "Expected 145 counties as filed")
     for region, n in {"REGION 07 - MIDLAND": 2820, "REGION 10 - BEAUMONT": 333, "REGION 15 - HARLINGEN": 5}.items():
         require(regions[region] == n, f"Unexpected count in {region}")
-    final = sorted((r for r in rows if r["default_eligible"] and r["total_pounds"] is not None), key=lambda r: value(r["total_pounds"]), reverse=True)
-    require(final[0]["incident_id"] == "423364" and value(final[0]["total_pounds"]) == Decimal("1888431"), "Default statewide leader changed")
-    require(max(rows, key=lambda r: value(r["total_pounds"] or "-1"))["incident_id"] == "459905", "All-filings leader changed")
+    final = sorted((r for r in rows if r["total_pounds"] is not None), key=lambda r: value(r["total_pounds"]), reverse=True)
+    require(final[0]["incident_id"] == "459905" and value(final[0]["total_pounds"]) == Decimal("10358767"), "Statewide leader changed")
+    require(final[1]["incident_id"] == "423364" and value(final[1]["total_pounds"]) == Decimal("1888431"), "Second largest changed")
     require(by_id["459905"]["filing_warnings"], "Projected-end warning missing")
     for rn, count in {"RN102584026": 20, "RN100209451": 18, "RN102457520": 44}.items():
         require(sum(r["facility_rn"] == rn for r in rows) == count, f"Facility count changed: {rn}")
