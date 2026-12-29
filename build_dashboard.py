@@ -333,6 +333,9 @@ def detail_entries(text, key=None):
     return result
 
 
+MAX_UNLISTED_SHARE = 0.001  # the build stops if more of the incidents than this lack a master-index row
+
+
 def prepare(root, window=None):
     window = window or DEFAULT_WINDOW
     inputs = {k: {"filename": v, "sha256": sha(root / v), "bytes": (root / v).stat().st_size}
@@ -368,8 +371,6 @@ def prepare(root, window=None):
         inputs["incidents"]["start_after_today_excluded"] = sorted((i for i in found if starts[i] > end), key=int)
         found = {i: v for i, v in found.items() if starts[i] <= end}
         window = {"start": window["start"], "end": end}
-    # What exists in the source file versus what this build carries, so the page can say so.
-    inputs["incidents"]["source_coverage"] = {**coverage, "included_in_build": len(found)}
     # Surfaced, not dropped: starts that cannot be dated cannot be placed in any window.
     inputs["incidents"]["unparseable_start_incident_ids"] = sorted(unparseable, key=int)
     inputs["incidents"]["duplicate_ids_in_window"] = sorted(set(duplicates), key=int)
@@ -377,7 +378,15 @@ def prepare(root, window=None):
     for line, r in zip_rows(root / INPUTS["master"], "eer_master_all.csv"):
         if r["INCIDENT NO."] in found:
             master[r["INCIDENT NO."]].append((line, r))
-    require(set(master) == set(found), "Some incidents lack a master-index row")
+    # Incidents TCEQ has stopped listing: still in the incident file, but gone from the master index. A few are left out
+    # and recorded; many would mean the master index itself is incomplete.
+    unlisted = sorted(set(found) - set(master), key=int)
+    require(len(unlisted) <= len(found) * MAX_UNLISTED_SHARE,
+            f"{len(unlisted):,} of {len(found):,} incidents lack a master-index row; the master index looks incomplete")
+    inputs["incidents"]["not_in_master_excluded"] = unlisted
+    found = {i: v for i, v in found.items() if i in master}
+    # What exists in the source file versus what this build carries, so the page can say so.
+    inputs["incidents"]["source_coverage"] = {**coverage, "included_in_build": len(found)}
     contaminants = defaultdict(list)
     for line, r in zip_rows(root / INPUTS["contaminants"], "incident_contaminants.csv"):
         if r["incident_id"] in found:
@@ -805,6 +814,9 @@ def build(root, output, window=None):
           f" {r.get('incident_totals_changed', 0):,} of {r.get('incident_totals', 0):,} incident totals changed,"
           f" {r.get('incident_totals_under_hundredth', 0):,} of them now <0.01.", file=sys.stderr)
     report = payload["pollutant_report"]
+    unlisted = payload["inputs"]["incidents"]["not_in_master_excluded"]
+    print(f"Incidents left out because TCEQ no longer lists them ({len(unlisted)}): {', '.join(unlisted) or 'none'}",
+          file=sys.stderr)
     print("Spellings counted as each ranked pollutant (all filings): incidents, pounds", file=sys.stderr)
     for pollutant, spellings in report["ranked"].items():
         print(f"  {pollutant}: " + "; ".join(f"{x['spelling']} {x['incidents']}/{x['pounds']}" for x in spellings),

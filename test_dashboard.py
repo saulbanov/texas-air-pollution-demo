@@ -335,6 +335,35 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(by_id["3"]["chemicals_detail"], "Benzene: 1.00 POUNDS; Benzene: 1.00 POUNDS")
         self.assertEqual([e["quantity"] for e in payload["reviews"][0]["delivered_entries"]], ["1.00", "1.00"])
 
+    def prepare_with_unlisted(self, folder, share):
+        """Build from the fixture after taking incident 2 out of the master index."""
+        self.make_root(folder)
+        research, name = folder / "research", "greg-master-index.zip"
+        old = builder.sha(research / name)
+        self.write_zip(research / name, "eer_master_all.csv", self.MASTER,
+                       [{"INCIDENT NO.": i, "RN": "RN100000001", "TCEQ REGION": "REGION 12 - HOUSTON"}
+                        for i in ("1", "3")])
+        manifest = research / "greg-contaminants-manifest.jsonl"
+        manifest.write_text(manifest.read_text().replace(old, builder.sha(research / name)))
+        try:
+            with patch.object(builder, "MAX_UNLISTED_SHARE", share):
+                return builder.prepare(folder, {"start": "2024-01-01", "end": "2024-12-31"})
+        finally:
+            builder.MERGES.clear()
+            builder.MERGE_LABELS.clear()
+
+    def test_an_incident_tceq_no_longer_lists_is_left_out_and_recorded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            payload, checks = self.prepare_with_unlisted(Path(temp), 0.5)
+        self.assertEqual(sorted(r["incident_id"] for r in payload["incidents"]), ["1", "3"])
+        self.assertEqual(payload["inputs"]["incidents"]["not_in_master_excluded"], ["2"])
+        self.assertEqual(payload["inputs"]["incidents"]["source_coverage"]["included_in_build"], 2)
+        self.assertEqual(checks["incidents"], 2)
+
+    def test_too_many_unlisted_incidents_fail_the_build(self):
+        with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(Exception, "master index looks incomplete"):
+            self.prepare_with_unlisted(Path(temp), 0.001)
+
 
 class PollutantTests(unittest.TestCase):
     def test_spellings_match_case_insensitively_and_lookalikes_do_not(self):
