@@ -51,7 +51,8 @@ class BootTests(unittest.TestCase):
         coverage = {"included_in_build": 3, "incidents_in_file": 4, "earliest_start": "2003-02-01", "latest_start": "2026-08-31"}
         meta = {"window": {"start": "2003-02-01", "end": "2026-08-31"}, "checks": {"incidents": 3, "x": 1},
                 "pollutants": ["Benzene"], "source_revision": "rev", "data_version": self.VERSION,
-                "inputs": {"incidents": {"source_coverage": coverage, "other": 1}}, "reviews": []}
+                "inputs": {"incidents": {"source_coverage": coverage, "not_in_master_excluded": ["9"], "other": 1}},
+                "reviews": []}
         db.executemany("INSERT INTO meta VALUES (?, ?)", [(k, json.dumps(v)) for k, v in meta.items()])
         db.commit()
         db.close()
@@ -76,7 +77,7 @@ class BootTests(unittest.TestCase):
         self.assertEqual(boot["listed_counts"], {"Benzene": 7})
         self.assertEqual(boot["meta"]["checks"], {"incidents": 3})
         coverage = {"incidents_in_file": 4, "included_in_build": 3}
-        self.assertEqual(boot["meta"]["inputs"], {"incidents": {"source_coverage": coverage}})
+        self.assertEqual(boot["meta"]["inputs"], {"incidents": {"source_coverage": coverage, "no_longer_listed": 1}})
         self.assertEqual(set(boot["meta"]), {"window", "checks", "pollutants", "source_revision", "inputs"})
         # The opening view, read from the finished database's records.
         self.assertEqual([r["incident_id"] for r in boot["first"]["incidents"]], ["2", "1", "0"])

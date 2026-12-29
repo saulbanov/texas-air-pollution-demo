@@ -739,8 +739,9 @@ def boot_block(db_path, version, v):
             "meta": {"window": meta["window"],
                      "checks": {k: meta["checks"][k] for k in ("incidents",)},
                      "pollutants": meta["pollutants"], "source_revision": meta["source_revision"],
-                     "inputs": {"incidents": {"source_coverage": {k: coverage[k]
-                                                                  for k in ("incidents_in_file", "included_in_build")}}}},
+                     "inputs": {"incidents": {
+                         "source_coverage": {k: coverage[k] for k in ("incidents_in_file", "included_in_build")},
+                         "no_longer_listed": len(meta["inputs"]["incidents"]["not_in_master_excluded"])}}},
             "counties": counties,
             "listed_counts": {name: listed_counts[name] for name in meta["pollutants"]},
             "first": first_page({"incidents": recent}, meta["window"])}
