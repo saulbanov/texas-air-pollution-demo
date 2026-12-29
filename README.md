@@ -1,30 +1,87 @@
 # Texas air pollution events
 
-Static research demo covering incident start dates September 1, 2023 through August 31, 2026.
+**See it live: <https://futureheist.org/tceq-air-events/>**
 
-The page contains 5,865 reported incidents, including saved operator explanations and contaminant entries. Use Texas statewide for incident rankings and Facilities & refineries to find a facility. Quantities are operator estimates of mass, not health risk. Four conflicting pollutant amounts remain withheld; see review.json.
+Research demo covering incidents that started on or after February 1, 2003, up to the newest in the data.
 
-Data source: Greg Randall’s compilation of TCEQ incident filings, source revision d7ce9965c7d0a5039b139328898348cc55bd5db9: https://github.com/greg-randall/tceq-air-quality-events
+The page contains more than 100,000 reported incidents, including saved operator explanations and contaminant entries. Use Texas statewide for incident rankings and Facilities & refineries to find a facility. Quantities are operator estimates of mass, not health risk. Pollutant amounts that conflict in the filings are withheld; see review.json.
 
-Input hashes, source revision, coverage and producing command are recorded in source-manifest.json. Source row references travel inside the page and its CSV exports. This period and the inclusion rules differ from the Environment Texas Research & Policy Center study.
+Data source: Greg Randall’s compilation of TCEQ incident filings: https://github.com/greg-randall/tceq-air-quality-events
 
-## Rebuild
+Each build records the source revision, input hashes, coverage (date range and counts) and producing command in source-manifest.json, and the page's footer shows the revision. Source row references travel inside the page and its CSV exports. This period and the inclusion rules differ from the Environment Texas Research & Policy Center study.
 
-The build needs Python 3 and nothing outside the standard library.
+## Rebuild and run
+
+The build needs Python 3 and PyYAML (`python3 -m pip install -r requirements.txt`). Serving needs PHP 8 with the `sqlite3` extension, including full-text search (FTS5). Do not let the web server offer `incidents.db` as a download.
 
 ```bash
-python3 test_dashboard.py                   # unit tests
-python3 test_dashboard.py --source-root .   # checks against the saved inputs
-python3 build_dashboard.py                  # writes build/index.html
+python3 test_dashboard.py                    # unit tests
+python3 test_dashboard.py --source-root .    # checks against the saved inputs
+python3 fetch_sources.py                    # pull the newest public data and record its commit
+python3 build_dashboard.py                   # writes build/ (index.html, api.php, incidents.db, manifests)
+python3 build_dashboard.py --page-only        # after editing only dashboard.html or api.php; skips the database (seconds)
+python3 build_dashboard.py --start 2024-01-01 --end 2024-12-31   # a narrower window (default: all data)
+php -S localhost:8000 -t build               # then open http://localhost:8000/
 ```
 
-The build reproduces the published `index.html`, `review.json` and `data-checks.json` byte for byte. `build_dashboard.py` and the `dashboard.html` template hash to the `builder_sha256` and `template_sha256` values in `source-manifest.json`. `validate()` in the builder checks expected counts and known incidents, and the build stops if any check fails, so a newer export needs those expectations updated first.
+`build/incidents.db` holds one row per incident in the build window, and the build does the heavy work so the server and the browser have little to do. `--start` defaults to `earliest` and `--end` to `latest`, so the build covers all the data and a fresh fetch extends it. The page opens on the latest three years; its From and To inputs widen that, within what was built. The known-incident checks in `validate()` were reviewed for Sep 2023 to Aug 2026 at revision d7ce996 and only run for exactly that window and revision; anything else gets generic checks, and the revision actually used is recorded in `source-manifest.json`.
 
-The builder reads these inputs:
+### How the page stays fast
+
+- The first view's data is built into `index.html`, so it loads without asking the server for data.
+- `api.php` does the filtering, sorting and paging, so the browser only receives the rows it shows.
+- Each build gets a version, `v`, so browsers can cache responses for a year and still pick up new data.
+- Search covers facility, operator, owner, RN and incident ID, plus the words in the operator's explanation.
+
+### Endpoints
+
+`api.php` is read-only and answers GET only.
+
+**`v` is the version of the build, and every request needs it.** It is 8 characters, such as `c79ed931`, made from the data and from `api.php`, so it changes when either one does. The page has the current value built into it. It is there to keep caching correct: browsers cache responses for a year, and because `v` is in every request URL, a new build or a changed `api.php` gives new URLs, so the browser fetches fresh data instead of using its saved copy.
+
+| Status | When |
+| --- | --- |
+| 200 | Sent with `Cache-Control: public, max-age=31536000` and a `Server-Timing: db;dur=` header |
+| 400 | `v` is missing, a value is bad, or a parameter is not one listed below |
+| 409 | `v` is out of date: `{"error":"data updated","reload":true}`, and the page reloads once |
+| 503 | The database is missing or cannot be read |
+
+A missing `v` or an unknown parameter is refused before the database is opened, with `Cache-Control: no-store`. This includes the retired `?id=`, `?meta=1` and `?pollutants=1`. Dates must be real days from 1900 to 2999.
+
+Examples:
+
+```
+Harris County's 10 largest incidents in 2023
+api.php?v=1a2b3c4d&county=harris&start=2023-01-01&end=2023-12-31&limit=10
+
+Incidents mentioning "explosion", newest first
+api.php?v=1a2b3c4d&q=explosion&sort=date
+
+Harris County facilities with the most incidents
+api.php?v=1a2b3c4d&view=facilities&county=harris&sort=count&limit=10
+
+Every Benzene incident in Harris County, as a CSV
+api.php?v=1a2b3c4d&county=harris&pollutant=Benzene&format=csv
+```
+
+| Parameter | Values |
+| --- | --- |
+| `start`, `end` | `YYYY-MM-DD`; all the data if left out |
+| `county`, `facility` | a county name, or an RN |
+| `q` | search words |
+| `pollutant` | a name from the pollutant list |
+| `sort`, `order` | `pounds` (default) or `date`, or `count` for facilities; `desc` (default) or `asc` |
+| `limit`, `offset` | paging |
+
+`build_dashboard.py`, `dashboard.html` and `api.php` hash to the values in `source-manifest.json`. The builder derives each incident's all-pollutant pounds and chemical list from the contaminant entries, so no separate export file is needed. Each filed amount is rounded to two decimals (half up) once, and totals are exact sums of the rounded amounts; an amount above zero that rounds to 0.00 shows as `<0.01`. As-filed pound quantities and pound emission limits in the saved entries and chemical list are also stored with two decimals, after the checks that compare the exact filed values; other units stay as filed. `source-manifest.json` records under `rounding` how many amounts and totals rounding changed.
+
+`pollutants.json` lists the pollutants the page can rank and the exact spellings that count toward each, matched case-insensitively. Every incident TCEQ still lists is shown. Any that are in the saved incident file but gone from TCEQ's master index are left out, printed by the build and recorded in `source-manifest.json` under `not_in_master_excluded`. Ones that are still open, projected to end after the data's last day, have no known end, or are initial estimates or interim filings carry a label saying so (an initial filing counts as final once 14 days have passed since its event ended, because TCEQ treats an initial report as the final one when none is filed), and a later build picks up the company's updated filing. Other substances stay in each incident's saved entries. Their spelling variants are merged using the public compilation's conservative alias list (`contaminant_aliases_conservative.yaml`), fetched at the same commit as the data and checked against the manifest; the builder reads it with PyYAML. The listed pollutants never take spellings from that list: any it files under one of them that `pollutants.json` does not count are printed by the build and recorded in `source-manifest.json` for a decision. Each build writes `build/pollutant-report.json` showing what every spelling contributed and every unranked pollutant by incidents and pounds, and prints the top ten unranked, so a pollutant left out is visible. To rank another pollutant, add it to the file.
+
+`build_dashboard.py` runs `fetch_sources.py` first on every build (skip it with `--no-fetch`; `--page-only` never fetches). It resolves the head of the public compilation's main branch to a commit and, for each of these four files (three data ZIPs and the alias list), compares the saved copy with the remote one by git blob hash. Unchanged files are kept and only re-pointed at the new commit; changed ones are downloaded. The commit, size and sha256 go in the manifest. If GitHub cannot be reached the build stops and tells you; `--no-fetch` builds from the saved files. The builder refuses to run if the files differ from the manifest or come from different commits. Inputs, as last fetched:
 
 | File | Origin |
 | --- | --- |
-| `research/greg-master-index.zip` | `output/eer_master_all.csv.zip` in Greg's repository at revision d7ce996 |
-| `research/greg-incident-contaminants.zip` | `output/incident_contaminants.csv.zip` at the same revision |
-| `research/greg-contaminants-manifest.jsonl` | URL, size, sha256 and retrieval time of each file downloaded from that revision on December 10, 2026 |
-| `research/mail/texas_releases_2023-09_to_2026-08.csv` | Not included. Greg's export of the 5,865 incidents, sent by email on December 10, 2026, is not in his repository; ask him for it and save it at this path. Its sha256, `8ecabba16065e5b989d32b2661b7d86f134b2b3560518f6db0fec3c4c8a7fcc5`, is recorded in `source-manifest.json`. |
+| `research/greg-incidents.zip` | `output/incidents.csv.zip` |
+| `research/greg-master-index.zip` | `output/eer_master_all.csv.zip` |
+| `research/greg-incident-contaminants.zip` | `output/incident_contaminants.csv.zip` |
+| `research/greg-contaminants-manifest.jsonl` | URL, size, sha256 and retrieval time of each downloaded file |
